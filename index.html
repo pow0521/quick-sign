@@ -893,6 +893,18 @@ window.addEventListener("keydown", e => {
 window.__openPdf = openPdf;
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 // opened from "Open with" on Android: files arrive through the launch queue
+// shared from another app (LINE, Files, Gmail …) through the share sheet
+if (/[?&]shared=1/.test(location.search)) (async () => {
+  try {
+    const c = await caches.open("quicksign-shared"), r = await c.match("shared.pdf");
+    history.replaceState(null, "", location.pathname);
+    if (!r) { status("ไม่ได้รับไฟล์จากแอปที่แชร์มา — ลองแชร์อีกครั้ง", "warn"); return; }
+    const b = await r.blob(), name = decodeURIComponent(r.headers.get("X-Name") || "shared.pdf");
+    await c.delete("shared.pdf");
+    const f = new File([b], /\.pdf$/i.test(name) ? name : name + ".pdf", { type: "application/pdf" });
+    const w = () => window.__ready ? openPdf(f) : setTimeout(w, 100); w();
+  } catch (err) { console.error(err); }
+})();
 if ("launchQueue" in window) launchQueue.setConsumer(async p => { if (p.files && p.files.length) { const f = await p.files[0].getFile(); const w = () => window.__ready ? openPdf(f) : setTimeout(w, 100); w(); } });
 </script>
 </body>
