@@ -45,7 +45,17 @@
   #drop b { font-size:20px; display:block; margin-bottom:6px; }
   #drop span { color:var(--muted); font-size:14px; }
   body.dragging-file #pages { outline:3px dashed var(--accent); outline-offset:-6px; }
-  #pages { display:flex; flex-direction:column; align-items:center; gap:18px; padding:18px 0 60px; }
+  #pages { display:flex; flex-direction:column; align-items:safe center; gap:18px; padding:18px 10px 110px; touch-action:pan-x pan-y; width:max-content; min-width:100%; box-sizing:border-box; }
+  #hscroll { overflow-x:auto; overflow-y:hidden; width:100%; touch-action:pan-x pan-y; }
+  html, body { overflow-x:clip; }   /* clip, not hidden: keeps the sticky header working */
+  #fab { position:fixed; right:14px; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:40; display:flex; flex-direction:column; gap:10px; align-items:flex-end; }
+  #fab[hidden] { display:none; }
+  #fab .grp { display:flex; flex-direction:column; background:#fff; border-radius:28px; box-shadow:0 3px 12px rgba(0,0,0,.25); overflow:hidden; }
+  #fab button { width:52px; height:52px; border:0; border-radius:0; background:#fff; font-size:26px; font-weight:700; color:#111; padding:0; cursor:pointer; }
+  #fab .grp button + button { border-top:1px solid #e3e6ec; }
+  #fab button.armed { background:#ffe28a; }
+  #fab .zoom button { width:44px; height:42px; font-size:22px; font-weight:500; }
+  #fab #zLevel { font-size:12px; font-weight:600; color:#555; height:30px; }
   .page { position:relative; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.15); }
   .page canvas { display:block; }
   .page.placing { cursor:crosshair; touch-action:none; }
@@ -147,6 +157,17 @@
 </header>
 <div id="drop"><b>วางไฟล์ PDF ที่นี่</b><span>หรือคลิกเพื่อเลือกไฟล์ · ระบบจะหาช่องของ “<span id="whoName"></span>” แล้ววางลายเซ็น วันที่ และความเห็นให้อัตโนมัติ<br>ไฟล์ไม่ถูกอัปโหลดไปไหน ทำงานในเบราว์เซอร์เครื่องนี้เท่านั้น</span></div>
 <input type="file" id="file" accept="application/pdf,.pdf">
+<div id="fab" hidden>
+  <div class="grp marks">
+    <button id="fabCheck" title="เครื่องหมายถูก · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายถูก">✓</button>
+    <button id="fabCross" title="เครื่องหมายกากบาท · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายกากบาท">✗</button>
+  </div>
+  <div class="grp zoom">
+    <button id="zIn" title="ซูมเข้า (หรือใช้สองนิ้วถ่างบนเอกสาร)" aria-label="ซูมเข้า">+</button>
+    <button id="zLevel" title="พอดีหน้าจอ">100%</button>
+    <button id="zOut" title="ซูมออก" aria-label="ซูมออก">−</button>
+  </div>
+</div>
 <div id="setup" class="modal" hidden>
   <div class="box">
     <h2>ตั้งค่าลายเซ็น</h2>
@@ -159,7 +180,7 @@
     <div class="row"><button id="setupClose">ปิด</button><button id="setupSave" class="primary">บันทึก</button></div>
   </div>
 </div>
-<div id="pages"></div>
+<div id="hscroll"><div id="pages"></div></div>
 
 <script>
 const BUILT_IN_SIG = "";        // signature bundled with this copy ("" = none; the person adds their own)
@@ -528,6 +549,7 @@ function wireDrag(el, it) {
     e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId);
     const s = state.pages[it.page].scale, sx = e.clientX, sy = e.clientY, o = { ...it }; let moved = false; snap();
     const move = ev => {
+      if (state.pinching) { Object.assign(it, o); renderItem(it); return; }
       const dx = (ev.clientX - sx) / s, dy = (ev.clientY - sy) / s; moved = true;
       if (mode === "move") { it.x = o.x + dx; it.y = o.y + dy; }
       else if (it.kind === "highlight" || it.kind === "circle") { it.w = Math.max(6, o.w + dx); it.h = Math.max(4, o.h + dy); }
@@ -553,7 +575,7 @@ async function openPdf(file) {
   if (!file || !/pdf$/i.test(file.type || file.name)) { status("กรุณาเลือกไฟล์ PDF", "warn"); return; }
   status("กำลังเปิดไฟล์ …");
   state.bytes = new Uint8Array(await file.arrayBuffer()); state.name = file.name.replace(/\.pdf$/i, "");
-  state.items = []; state.pages = []; $("#pages").innerHTML = ""; $("#drop").style.display = "none";
+  state.items = []; state.pages = []; state.zoom = 1; $("#zLevel").textContent = "100%"; $("#pages").innerHTML = ""; $("#drop").style.display = "none";
   state.pdf = await pdfjsLib.getDocument({ data: state.bytes.slice() }).promise;
   const maxW = Math.min(window.innerWidth - (window.innerWidth < 700 ? 20 : 90), 1000);
   for (let n = 1; n <= state.pdf.numPages; n++) {
@@ -563,12 +585,12 @@ async function openPdf(file) {
     const cv = document.createElement("canvas"); cv.width = vp.width * dpr; cv.height = vp.height * dpr; cv.style.width = vp.width + "px"; cv.style.height = vp.height + "px";
     el.appendChild(cv); el.insertAdjacentHTML("beforeend", `<span class="pnum">${n}</span>`); $("#pages").appendChild(el);
     await page.render({ canvasContext: cv.getContext("2d"), viewport: page.getViewport({ scale: scale * dpr }) }).promise;
-    const pg = { n, el, scale, vp1, w: vp1.width, h: vp1.height, ix: await indexPage(page, vp1), rot: vp1.rotation };
+    const pg = { n, el, scale, base: scale, page, cv, rs: scale * dpr, vp1, w: vp1.width, h: vp1.height, ix: await indexPage(page, vp1), rot: vp1.rotation };
     state.pages.push(pg);
     el.addEventListener("click", e => placeClick(e, pg));
     el.addEventListener("pointerdown", e => drawStart(e, pg));
   }
-  busy(false);
+  busy(false); $("#fab").hidden = false;
   state.docFs = docFontSize(); $("#fsize").value = state.docFs;
   const r = autoPlace(); clearHistory();
   if (r) {
@@ -577,9 +599,9 @@ async function openPdf(file) {
   } else status((NAME_KEYS.length ? `ไม่พบชื่อ ${savedNames().join(" / ")}` : "ยังไม่ได้ตั้งชื่อที่ใช้หาช่องเซ็น (กด ⚙︎ ตั้งค่า)") + ` ในข้อความของไฟล์ (อาจเป็นไฟล์สแกน) — กด “+ ลายเซ็น” แล้วคลิกตำแหน่งบนหน้าเอกสาร`, "warn");
 }
 function arm(kind, btn) {
-  document.querySelectorAll("header button.armed").forEach(b => b.classList.remove("armed"));
+  document.querySelectorAll("header button.armed, #fab button.armed").forEach(b => b.classList.remove("armed"));
   if (state.placing === kind) { state.placing = null; document.querySelectorAll(".page").forEach(p => p.classList.remove("placing")); return; }
-  state.placing = kind; btn.classList.add("armed"); document.querySelectorAll(".page").forEach(p => p.classList.add("placing"));
+  state.placing = kind; btn && btn.classList.add("armed"); const fb = { check: "#fabCheck", cross: "#fabCross" }[kind]; if (fb) $(fb).classList.add("armed"); const hb = { check: "#addCheck", cross: "#addCross" }[kind]; if (hb) $(hb).classList.add("armed"); document.querySelectorAll(".page").forEach(p => p.classList.add("placing"));
   status(DRAW_KINDS.includes(kind) ? "ลากบนเอกสารเพื่อวาด · วาดได้หลายครั้ง · กดปุ่มเดิมหรือ Esc เพื่อเลิก"
        : MULTI_KINDS.includes(kind) ? "คลิกบนเอกสารเพื่อวาง · วางได้หลายจุด · กดปุ่มเดิมหรือ Esc เพื่อเลิก"
        : "คลิกบนหน้าเอกสารตรงตำแหน่งที่ต้องการวาง");
@@ -801,6 +823,62 @@ if (NATIVE) {
 if (/Android/i.test(navigator.userAgent)) $("#openOut").style.display = "none";   // Android Chrome downloads PDFs instead of showing them
 if (HOSTED) { $("#openOut").style.display = "none"; $("#dl").textContent = "⬇ บันทึก / แชร์ PDF"; }
 $("#addCheck").onclick = e => arm("check", e.currentTarget); $("#addCross").onclick = e => arm("cross", e.currentTarget);
+$("#fabCheck").onclick = () => arm("check", $("#addCheck")); $("#fabCross").onclick = () => arm("cross", $("#addCross"));
+
+// ---------- zoom: + / − buttons, two-finger pinch, Ctrl/⌘ + wheel ----------
+const ZMIN = 0.5, ZMAX = 4;
+let zoomTimer = null;
+function setZoom(z, cx = innerWidth / 2, cy = innerHeight / 2) {
+  if (!state.pages.length) return;
+  z = Math.max(ZMIN, Math.min(ZMAX, z)); if (Math.abs(z - (state.zoom || 1)) < 1e-3) return;
+  // keep the document point under (cx, cy) in place
+  const pg0 = state.pages.find(p => { const r = p.el.getBoundingClientRect(); return cy >= r.top && cy <= r.bottom; })
+    || state.pages.reduce((a, p) => Math.abs(p.el.getBoundingClientRect().top - cy) < Math.abs(a.el.getBoundingClientRect().top - cy) ? p : a);
+  const r0 = pg0.el.getBoundingClientRect(), px = (cx - r0.left) / pg0.scale, py = (cy - r0.top) / pg0.scale;
+  state.zoom = z;
+  for (const pg of state.pages) {
+    pg.scale = pg.base * z;
+    const w = pg.w * pg.scale + "px", h = pg.h * pg.scale + "px";
+    pg.el.style.width = pg.cv.style.width = w; pg.el.style.height = pg.cv.style.height = h;
+  }
+  state.items.forEach(renderItem);
+  const r1 = pg0.el.getBoundingClientRect();
+  $("#hscroll").scrollLeft += r1.left + px * pg0.scale - cx; window.scrollBy(0, r1.top + py * pg0.scale - cy);
+  $("#zLevel").textContent = Math.round(z * 100) + "%";
+  clearTimeout(zoomTimer); zoomTimer = setTimeout(sharpenPages, 250);
+}
+async function sharpenPages() {        // re-draw the pages near the screen at the new size (others when scrolled to)
+  const dpr = window.devicePixelRatio || 1;
+  for (const pg of state.pages) {
+    const r = pg.el.getBoundingClientRect(); if (r.bottom < -innerHeight || r.top > 2 * innerHeight) continue;
+    const rs = Math.min(pg.scale * dpr, 4096 / pg.w, 4096 / pg.h);   // cap canvas size for phones
+    if (Math.abs(rs - pg.rs) / pg.rs < 0.05) continue;
+    if (pg.task) pg.task.cancel();
+    const vp = pg.page.getViewport({ scale: rs }), cv = document.createElement("canvas");
+    cv.width = vp.width; cv.height = vp.height; cv.style.cssText = pg.cv.style.cssText;
+    pg.task = pg.page.render({ canvasContext: cv.getContext("2d"), viewport: vp });
+    try { await pg.task.promise; } catch { continue; } finally { pg.task = null; }
+    cv.style.width = pg.el.style.width; cv.style.height = pg.el.style.height;
+    pg.cv.replaceWith(cv); pg.cv = cv; pg.rs = rs;
+  }
+}
+window.addEventListener("scroll", () => { if (state.zoom && state.zoom !== 1) { clearTimeout(zoomTimer); zoomTimer = setTimeout(sharpenPages, 300); } }, { passive: true });
+$("#zIn").onclick = () => setZoom((state.zoom || 1) * 1.25);
+$("#zOut").onclick = () => setZoom((state.zoom || 1) / 1.25);
+$("#zLevel").onclick = () => setZoom(1);
+{ // pinch
+  let d0 = 0, z0 = 1;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const mid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+  $("#pages").addEventListener("touchstart", e => { if (e.touches.length === 2) { state.pinching = true; d0 = dist(e.touches); z0 = state.zoom || 1; } }, { passive: true });
+  $("#pages").addEventListener("touchmove", e => {
+    if (e.touches.length !== 2 || !state.pinching) return;
+    e.preventDefault(); const [mx, my] = mid(e.touches); setZoom(z0 * dist(e.touches) / d0, mx, my);
+  }, { passive: false });
+  const end = e => { if (e.touches.length < 2 && state.pinching) setTimeout(() => state.pinching = false, 50); };
+  $("#pages").addEventListener("touchend", end); $("#pages").addEventListener("touchcancel", end);
+}
+window.addEventListener("wheel", e => { if ((e.ctrlKey || e.metaKey) && state.pages.length) { e.preventDefault(); setZoom((state.zoom || 1) * Math.exp(-e.deltaY / 300), e.clientX, e.clientY); } }, { passive: false });
 $("#addHl").onclick = e => arm("highlight", e.currentTarget); $("#addCircle").onclick = e => arm("circle", e.currentTarget);
 $("#undo").onclick = undo;
 $("#fsize").addEventListener("input", applyFsize);
