@@ -56,6 +56,17 @@
   #fab button.armed { background:#ffe28a; }
   #fab .zoom button { width:44px; height:42px; font-size:22px; font-weight:500; }
   #fab #zLevel { font-size:12px; font-weight:600; color:#555; height:30px; }
+  #fab button:disabled { color:#c3c7cf; cursor:default; }
+  #fab #fabUndo { font-size:24px; }
+  #fabText { position:fixed; left:12px; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:40; display:flex; align-items:center; background:#fff; border-radius:24px; box-shadow:0 3px 12px rgba(0,0,0,.25); padding:0 4px; height:48px; }
+  #fabText[hidden] { display:none; }
+  #fabText button { border:0; background:none; padding:0; width:40px; height:44px; font-size:17px; font-weight:700; color:#111; cursor:pointer; }
+  #fabText .small { font-size:13px; }
+  #fabText #fsLabel { width:38px; font-size:15px; font-weight:600; color:#333; text-align:center; }
+  #fabText .ink { width:34px; display:flex; align-items:center; justify-content:center; }
+  #fabText .ink i { width:22px; height:22px; border-radius:50%; background:var(--c); display:block; box-shadow:0 0 0 2px #fff, 0 0 0 3px transparent; }
+  #fabText .ink.on i { box-shadow:0 0 0 2px #fff, 0 0 0 4px var(--c); }
+  #fabText .bar { width:1px; height:26px; background:#e3e6ec; margin:0 4px; }
   .page { position:relative; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.15); }
   .page canvas { display:block; }
   .page.placing { cursor:crosshair; touch-action:none; }
@@ -157,10 +168,21 @@
 </header>
 <div id="drop"><b>วางไฟล์ PDF ที่นี่</b><span>หรือคลิกเพื่อเลือกไฟล์ · ระบบจะหาช่องของ “<span id="whoName"></span>” แล้ววางลายเซ็น วันที่ และความเห็นให้อัตโนมัติ<br>ไฟล์ไม่ถูกอัปโหลดไปไหน ทำงานในเบราว์เซอร์เครื่องนี้เท่านั้น</span></div>
 <input type="file" id="file" accept="application/pdf,.pdf">
+<div id="fabText" hidden>
+  <button id="fsDown" class="small" title="ตัวอักษรเล็กลง" aria-label="ตัวอักษรเล็กลง">A−</button>
+  <span id="fsLabel" title="ขนาดตัวอักษร (จุด) · มีผลกับข้อความที่เลือกอยู่ หรือทั้งหมดถ้าไม่ได้เลือก">14</span>
+  <button id="fsUp" title="ตัวอักษรใหญ่ขึ้น" aria-label="ตัวอักษรใหญ่ขึ้น">A+</button>
+  <span class="bar"></span>
+  <button class="ink on" data-ink="#111111" style="--c:#111111" title="อักษรสีดำ" aria-label="อักษรสีดำ"><i></i></button>
+  <button class="ink" data-ink="#0d2a9e" style="--c:#0d2a9e" title="อักษรสีน้ำเงิน" aria-label="อักษรสีน้ำเงิน"><i></i></button>
+</div>
 <div id="fab" hidden>
   <div class="grp marks">
     <button id="fabCheck" title="เครื่องหมายถูก · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายถูก">✓</button>
     <button id="fabCross" title="เครื่องหมายกากบาท · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายกากบาท">✗</button>
+  </div>
+  <div class="grp">
+    <button id="fabUndo" disabled title="ย้อนกลับ" aria-label="ย้อนกลับ">↶</button>
   </div>
   <div class="grp zoom">
     <button id="zIn" title="ซูมเข้า (หรือใช้สองนิ้วถ่างบนเอกสาร)" aria-label="ซูมเข้า">+</button>
@@ -590,7 +612,7 @@ async function openPdf(file) {
     el.addEventListener("click", e => placeClick(e, pg));
     el.addEventListener("pointerdown", e => drawStart(e, pg));
   }
-  busy(false); $("#fab").hidden = false;
+  busy(false); $("#fab").hidden = $("#fabText").hidden = false;
   state.docFs = docFontSize(); $("#fsize").value = state.docFs;
   const r = autoPlace(); clearHistory();
   if (r) {
@@ -863,6 +885,20 @@ async function sharpenPages() {        // re-draw the pages near the screen at t
   }
 }
 window.addEventListener("scroll", () => { if (state.zoom && state.zoom !== 1) { clearTimeout(zoomTimer); zoomTimer = setTimeout(sharpenPages, 300); } }, { passive: true });
+// ---------- floating Undo / text size / ink (mirror the header controls) ----------
+$("#fabUndo").onclick = undo;
+new MutationObserver(() => $("#fabUndo").disabled = $("#undo").disabled).observe($("#undo"), { attributes: true, attributeFilter: ["disabled"] });
+{ // the size box is also set from code (select(), opening a file): keep the floating label in step
+  const fsIn = $("#fsize"), d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  Object.defineProperty(fsIn, "value", { get() { return d.get.call(this); }, set(v) { d.set.call(this, v); $("#fsLabel").textContent = d.get.call(this); } });
+  fsIn.addEventListener("input", () => $("#fsLabel").textContent = fsIn.value);
+  $("#fsLabel").textContent = fsIn.value;
+  const step = k => { fsIn.value = Math.max(6, Math.min(48, Math.round(defFs() + k))); applyFsize(); };
+  $("#fsDown").onclick = () => step(-1); $("#fsUp").onclick = () => step(1);
+}
+const syncInk = () => document.querySelectorAll("#fabText .ink").forEach(b => b.classList.toggle("on", b.dataset.ink === $("#ink").value));
+document.querySelectorAll("#fabText .ink").forEach(b => b.onclick = () => { $("#ink").value = b.dataset.ink; $("#ink").dispatchEvent(new Event("change")); });
+$("#ink").addEventListener("change", syncInk);
 $("#zIn").onclick = () => setZoom((state.zoom || 1) * 1.25);
 $("#zOut").onclick = () => setZoom((state.zoom || 1) / 1.25);
 $("#zLevel").onclick = () => setZoom(1);
