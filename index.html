@@ -180,6 +180,7 @@
   <div class="grp marks">
     <button id="fabCheck" title="เครื่องหมายถูก · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายถูก">✓</button>
     <button id="fabCross" title="เครื่องหมายกากบาท · แตะบนเอกสารเพื่อวาง (แตะอีกครั้งเพื่อเลิก)" aria-label="เครื่องหมายกากบาท">✗</button>
+    <button id="fabTxt" title="เพิ่มข้อความ · แตะบนเอกสารแล้วพิมพ์" aria-label="เพิ่มข้อความ" style="font-size:20px">T+</button>
   </div>
   <div class="grp">
     <button id="fabUndo" disabled title="ย้อนกลับ" aria-label="ย้อนกลับ">↶</button>
@@ -328,7 +329,7 @@ function itemText(it) {
   if (it.kind === "day") return String(pickDate().d);
   if (it.kind === "month") return THAI_MONTHS_L[pickDate().m - 1];
   if (it.kind === "year") return String(pickDate().y + 543);
-  if (it.kind === "comment") return $("#comment").value;
+  if (it.kind === "comment") return it.text != null ? it.text : $("#comment").value;   // own wording once edited on the page
   if (it.kind === "custom") return it.text || "";
   return "";
 }
@@ -520,7 +521,7 @@ function editText(it, isNew) {
   const pg = state.pages[it.page], el = document.getElementById("it" + it.id), s = pg.scale;
   if (!isNew) snap();
   const inp = document.createElement("input");
-  inp.type = "text"; inp.value = it.text || ""; inp.placeholder = "พิมพ์ข้อความ แล้วกด Enter";
+  inp.type = "text"; inp.value = it.kind === "custom" ? (it.text || "") : itemText(it); inp.placeholder = "พิมพ์ข้อความ แล้วกด Enter";
   Object.assign(inp.style, { position: "absolute", left: it.x * s + "px", top: it.y * s + "px", height: it.h * s + "px",
     minWidth: "160px", width: Math.max(160, it.w * s + 40) + "px", font: `${it.fs * s}px Sarabun, Tahoma, sans-serif`,
     color: $("#ink").value, padding: "0 2px", border: "1px solid var(--accent)", borderRadius: "3px", background: "rgba(255,255,255,.92)", zIndex: 5 });
@@ -531,6 +532,7 @@ function editText(it, isNew) {
   const finish = (cancel) => {
     if (done) return; done = true; inp.remove(); el.style.visibility = "";
     const v = inp.value.trim();
+    if (it.kind !== "custom" && (cancel || !v || v === itemText(it))) { undoStack.pop(); $("#undo").disabled = !undoStack.length; return; }  // a comment is never deleted by emptying it
     if (cancel || !v) {
       if (isNew || !v) {                        // drop an empty / cancelled new text
         if (isNew) { undoStack.pop(); $("#undo").disabled = !undoStack.length; }
@@ -540,7 +542,7 @@ function editText(it, isNew) {
     }
     if (!isNew && v === it.text) { undoStack.pop(); $("#undo").disabled = !undoStack.length; return; }
     it.text = v; renderItem(it); select(it);
-    status("ดับเบิลคลิกข้อความเพื่อแก้ไข · ลากเพื่อย้าย · ปรับขนาดที่ช่องขนาดอักษรหรือมุมขวาล่าง", "ok");
+    status("แตะข้อความอีกครั้ง (หรือดับเบิลคลิก) เพื่อแก้ไข · ลากเพื่อย้าย · ปรับขนาดที่ช่องขนาดอักษรหรือมุมขวาล่าง", "ok");
   };
   inp.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") finish(false); if (e.key === "Escape") finish(true); });
   inp.addEventListener("blur", () => finish(false));
@@ -565,13 +567,16 @@ function setHl(c) {
   const it = state.sel;
   if (it && it.kind === "highlight" && state.items.includes(it) && it.hl !== c) { snap(); it.hl = c; renderItem(it); }
 }
+const EDITABLE = ["custom", "comment"];
+function pageHasEditor(it) { return !!state.pages[it.page].el.querySelector(":scope > input"); }
 function wireDrag(el, it) {
   el.querySelector(".del").addEventListener("pointerdown", e => { e.stopPropagation(); snap(); state.items = state.items.filter(x => x !== it); el.remove(); });
   const start = (e, mode) => {
     e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId);
-    const s = state.pages[it.page].scale, sx = e.clientX, sy = e.clientY, o = { ...it }; let moved = false; snap();
+    const wasSel = e.wasSel, s = state.pages[it.page].scale, sx = e.clientX, sy = e.clientY, o = { ...it }; let moved = false; snap();
     const move = ev => {
       if (state.pinching) { Object.assign(it, o); renderItem(it); return; }
+      if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
       const dx = (ev.clientX - sx) / s, dy = (ev.clientY - sy) / s; moved = true;
       if (mode === "move") { it.x = o.x + dx; it.y = o.y + dy; }
       else if (it.kind === "highlight" || it.kind === "circle") { it.w = Math.max(6, o.w + dx); it.h = Math.max(4, o.h + dy); }
@@ -579,11 +584,11 @@ function wireDrag(el, it) {
       else { it.fs = Math.max(6, o.fs * (o.w + dx) / o.w); it.y = o.y + (o.fs - it.fs) * BASE; }
       renderItem(it);
     };
-    const up = () => { if (!moved) { undoStack.pop(); $("#undo").disabled = !undoStack.length; } el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); };
+    const up = () => { if (!moved) { undoStack.pop(); $("#undo").disabled = !undoStack.length; if (mode === "move" && wasSel && EDITABLE.includes(it.kind)) setTimeout(() => editText(it, false), 0); } el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); };
     el.addEventListener("pointermove", move); el.addEventListener("pointerup", up);
   };
-  el.addEventListener("pointerdown", e => { select(it); start(e, "move"); });
-  el.addEventListener("dblclick", e => { if (it.kind === "custom") { e.stopPropagation(); editText(it, false); } });
+  el.addEventListener("pointerdown", e => { e.wasSel = state.sel === it; select(it); start(e, "move"); });
+  el.addEventListener("dblclick", e => { if (EDITABLE.includes(it.kind) && !pageHasEditor(it)) { e.stopPropagation(); editText(it, false); } });
   el.querySelector(".rs").addEventListener("pointerdown", e => start(e, "resize"));
 }
 
@@ -623,7 +628,7 @@ async function openPdf(file) {
 function arm(kind, btn) {
   document.querySelectorAll("header button.armed, #fab button.armed").forEach(b => b.classList.remove("armed"));
   if (state.placing === kind) { state.placing = null; document.querySelectorAll(".page").forEach(p => p.classList.remove("placing")); return; }
-  state.placing = kind; btn && btn.classList.add("armed"); const fb = { check: "#fabCheck", cross: "#fabCross" }[kind]; if (fb) $(fb).classList.add("armed"); const hb = { check: "#addCheck", cross: "#addCross" }[kind]; if (hb) $(hb).classList.add("armed"); document.querySelectorAll(".page").forEach(p => p.classList.add("placing"));
+  state.placing = kind; btn && btn.classList.add("armed"); const fb = { check: "#fabCheck", cross: "#fabCross", custom: "#fabTxt" }[kind]; if (fb) $(fb).classList.add("armed"); const hb = { check: "#addCheck", cross: "#addCross" }[kind]; if (hb) $(hb).classList.add("armed"); document.querySelectorAll(".page").forEach(p => p.classList.add("placing"));
   status(DRAW_KINDS.includes(kind) ? "ลากบนเอกสารเพื่อวาด · วาดได้หลายครั้ง · กดปุ่มเดิมหรือ Esc เพื่อเลิก"
        : MULTI_KINDS.includes(kind) ? "คลิกบนเอกสารเพื่อวาง · วางได้หลายจุด · กดปุ่มเดิมหรือ Esc เพื่อเลิก"
        : "คลิกบนหน้าเอกสารตรงตำแหน่งที่ต้องการวาง");
@@ -845,6 +850,7 @@ if (NATIVE) {
 if (/Android/i.test(navigator.userAgent)) $("#openOut").style.display = "none";   // Android Chrome downloads PDFs instead of showing them
 if (HOSTED) { $("#openOut").style.display = "none"; $("#dl").textContent = "⬇ บันทึก / แชร์ PDF"; }
 $("#addCheck").onclick = e => arm("check", e.currentTarget); $("#addCross").onclick = e => arm("cross", e.currentTarget);
+$("#fabTxt").onclick = () => arm("custom", $("#addTxt"));
 $("#fabCheck").onclick = () => arm("check", $("#addCheck")); $("#fabCross").onclick = () => arm("cross", $("#addCross"));
 
 // ---------- zoom: + / − buttons, two-finger pinch, Ctrl/⌘ + wheel ----------
